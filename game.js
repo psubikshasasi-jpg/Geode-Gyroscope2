@@ -11,6 +11,7 @@
   const rpmValueEl = document.getElementById("rpmValue");
   const outputValueEl = document.getElementById("outputValue");
   const machineStatusEl = document.getElementById("machineStatus");
+  const resonanceValueEl = document.getElementById("resonanceValue");
 
   // Logical world dimensions (scaled cleanly to any viewport)
   const WORLD_W = 1280;
@@ -39,6 +40,8 @@
   // Input state
   const keys = new Set();
   let interactQueued = false;
+  let cycleQueued = false;
+  const poleToggleQueue = [];
   window.addEventListener("keydown", (e) => {
     const code = e.code;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(code)) {
@@ -46,6 +49,15 @@
     }
     if (code === "KeyE" && !keys.has("KeyE")) {
       interactQueued = true;
+    }
+    if (code === "KeyQ" && !keys.has("KeyQ")) {
+      cycleQueued = true;
+    }
+    if (!keys.has(code)) {
+      if (code === "Digit1") poleToggleQueue.push(0);
+      if (code === "Digit2") poleToggleQueue.push(1);
+      if (code === "Digit3") poleToggleQueue.push(2);
+      if (code === "Digit4") poleToggleQueue.push(3);
     }
     keys.add(code);
     if (code === "KeyR") resetPlayer();
@@ -143,7 +155,33 @@
     baseSpeed: 1.55,
     boostTimer: 0,
     status: "NOMINAL",
+    resonance: 0,
+    lastPolarity: null,
+    altPair: 0,
+    poles: [
+      { key: "1", polarity: "N", angle: -Math.PI * 0.75, active: true, glow: 1 },
+      { key: "2", polarity: "S", angle: -Math.PI * 0.25, active: false, glow: 0 },
+      { key: "3", polarity: "N", angle: Math.PI * 0.25, active: true, glow: 1 },
+      { key: "4", polarity: "S", angle: Math.PI * 0.75, active: false, glow: 0 },
+    ],
   };
+
+  function getPoleWorldPos(pole) {
+    const r = machine.radius - 16;
+    return {
+      x: machine.x + Math.cos(pole.angle) * r,
+      y: machine.y + Math.sin(pole.angle) * r,
+    };
+  }
+
+  function registerPoleActivation(polarity) {
+    if (machine.lastPolarity && machine.lastPolarity !== polarity) {
+      machine.resonance = Math.min(100, machine.resonance + 22);
+    } else if (machine.lastPolarity === polarity) {
+      machine.resonance = Math.max(0, machine.resonance - 10);
+    }
+    machine.lastPolarity = polarity;
+  }
 
   // Interactive Quadrupole Machine Access Nodes (press E when near)
   const interactNodes = [
@@ -249,6 +287,8 @@
     baseY: p.y,
     x: p.x,
     y: p.y,
+    vx: 0,
+    vy: 0,
     phase: i * 0.85,
     collected: false,
     respawnTimer: 0,
@@ -281,14 +321,52 @@
   function update(dt) {
     time += dt;
 
-    // Spin flywheel (faster when overcharged/pulsed)
+    // Handle individual pole toggles (keys 1-4)
+    while (poleToggleQueue.length > 0) {
+      const idx = poleToggleQueue.shift();
+      const pole = machine.poles[idx];
+      if (!pole) continue;
+      pole.active = !pole.active;
+      if (pole.active) {
+        registerPoleActivation(pole.polarity);
+        const pos = getPoleWorldPos(pole);
+        spawnBurst(pos.x, pos.y, pole.polarity === "N" ? "#4de3ff" : "#ff9b42");
+        showToast(`POLE ${pole.key} (${pole.polarity}) ACTIVE`, pole.polarity === "N" ? "#4de3ff" : "#ffb84d");
+      }
+    }
+
+    // Handle alternating pair cycle (key Q)
+    if (cycleQueued) {
+      cycleQueued = false;
+      machine.altPair = machine.altPair === 0 ? 1 : 0;
+      const targetPolarity = machine.altPair === 0 ? "N" : "S";
+      machine.poles.forEach((p, idx) => {
+        p.active = machine.altPair === 0 ? idx % 2 === 0 : idx % 2 === 1;
+      });
+      registerPoleActivation(targetPolarity);
+      spawnBurst(machine.x, machine.y, targetPolarity === "N" ? "#4de3ff" : "#ff9b42");
+      showToast(
+        machine.altPair === 0 ? "ALT SEQUENCE: N-PAIR (1+3)" : "ALT SEQUENCE: S-PAIR (2+4)",
+        targetPolarity === "N" ? "#4de3ff" : "#ffb84d"
+      );
+    }
+
+    // Decay resonance slowly and smooth pole glow
+    machine.resonance = Math.max(0, machine.resonance - dt * 4.5);
+    for (const pole of machine.poles) {
+      const target = pole.active ? 1 : 0.15;
+      pole.glow += (target - pole.glow) * Math.min(1, dt * 8);
+    }
+
+    // Spin flywheel (faster when overcharged/pulsed or at high resonance)
+    const resBonus = (machine.resonance / 100) * 1.4;
     if (machine.boostTimer > 0) {
       machine.boostTimer = Math.max(0, machine.boostTimer - dt);
-      machine.speed += (4.4 - machine.speed) * Math.min(1, dt * 4);
+      machine.speed += (4.4 + resBonus - machine.speed) * Math.min(1, dt * 4);
       machine.status = "OVERCHARGED";
     } else {
-      machine.speed += (machine.baseSpeed - machine.speed) * Math.min(1, dt * 2.5);
-      machine.status = "NOMINAL";
+      machine.speed += (machine.baseSpeed + resBonus - machine.speed) * Math.min(1, dt * 2.5);
+      machine.status = machine.resonance >= 55 ? "RESONANT" : "NOMINAL";
     }
     machine.angle += machine.speed * dt;
 
@@ -433,7 +511,7 @@
       ion.t = (ion.t + ion.speed * dt) % 1;
     }
 
-    // Loose interactive ion particles
+    // Loose interactive ion particles (controlled by active quadrupole poles)
     const px = player.x + player.w * 0.5;
     const py = player.y + player.h * 0.5;
     for (const ion of looseIons) {
@@ -441,11 +519,43 @@
         ion.respawnTimer -= dt;
         if (ion.respawnTimer <= 0) {
           ion.collected = false;
+          ion.x = ion.baseX;
+          ion.y = ion.baseY;
+          ion.vx = 0;
+          ion.vy = 0;
         }
         continue;
       }
-      ion.x = ion.baseX + Math.sin(time * 2.1 + ion.phase) * 7;
-      ion.y = ion.baseY + Math.cos(time * 2.7 + ion.phase) * 9;
+
+      // Gentle spring back toward spawn anchor
+      const anchorX = ion.baseX + Math.sin(time * 2.1 + ion.phase) * 7;
+      const anchorY = ion.baseY + Math.cos(time * 2.7 + ion.phase) * 9;
+      ion.vx += (anchorX - ion.x) * 1.4 * dt;
+      ion.vy += (anchorY - ion.y) * 1.4 * dt;
+
+      // Magnetic forces from active quadrupole poles
+      for (const pole of machine.poles) {
+        if (!pole.active) continue;
+        const pos = getPoleWorldPos(pole);
+        const dx = pos.x - ion.x;
+        const dy = pos.y - ion.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist < 320) {
+          const strength = ((320 - dist) / 320) * (95 + machine.resonance * 0.9);
+          const dir = pole.polarity === "N" ? 1 : -0.65;
+          ion.vx += (dx / dist) * strength * dir * dt;
+          ion.vy += (dy / dist) * strength * dir * dt;
+          // Tangential swirl around the quadrupole
+          ion.vx += (-dy / dist) * strength * 0.35 * dt;
+          ion.vy += (dx / dist) * strength * 0.35 * dt;
+        }
+      }
+
+      // Damp and integrate
+      ion.vx *= Math.pow(0.28, dt);
+      ion.vy *= Math.pow(0.28, dt);
+      ion.x += ion.vx * dt;
+      ion.y += ion.vy * dt;
 
       const dx = px - ion.x;
       const dy = py - ion.y;
@@ -527,7 +637,10 @@
     rpmValueEl.textContent = `${rpm} RPM`;
     outputValueEl.textContent = `${mw} MW`;
     machineStatusEl.textContent = machine.status;
-    machineStatusEl.className = `stat-value ${machine.boostTimer > 0 ? "amber" : "cyan"}`;
+    machineStatusEl.className = `stat-value ${
+      machine.boostTimer > 0 ? "amber" : machine.resonance >= 55 ? "green" : "cyan"
+    }`;
+    resonanceValueEl.textContent = `${Math.round(machine.resonance)}%`;
   }
 
   // ===== Drawing Helpers =====
@@ -825,16 +938,19 @@
     }
     ctx.restore();
 
-    // Four Quadrupole Electromagnetic Coils (N/S alternating)
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2 + Math.PI / 4;
+    // Four Quadrupole Electromagnetic Coils (interactive N/S poles 1-4)
+    for (let i = 0; i < machine.poles.length; i++) {
+      const pole = machine.poles[i];
+      const isNorth = pole.polarity === "N";
+      const poleColor = isNorth ? "#4de3ff" : "#ff9b42";
+
       ctx.save();
-      ctx.rotate(a);
+      ctx.rotate(pole.angle);
 
       // Coil housing
-      ctx.fillStyle = "#263f52";
-      ctx.strokeStyle = "#10212e";
-      ctx.lineWidth = 2;
+      ctx.fillStyle = pole.active ? "#2d4c63" : "#1d3140";
+      ctx.strokeStyle = pole.active ? poleColor : "#10212e";
+      ctx.lineWidth = pole.active ? 2.5 : 2;
       ctx.fillRect(radius - 30, -24, 52, 48);
       ctx.strokeRect(radius - 30, -24, 52, 48);
 
@@ -845,11 +961,30 @@
       }
 
       // Magnetic pole tip
-      ctx.fillStyle = i % 2 === 0 ? "#4de3ff" : "#ff9b42";
-      ctx.shadowColor = i % 2 === 0 ? "#4de3ff" : "#ff9b42";
-      ctx.shadowBlur = 14;
+      ctx.fillStyle = pole.active ? poleColor : "#3a5060";
+      if (pole.active) {
+        ctx.shadowColor = poleColor;
+        ctx.shadowBlur = 12 + pole.glow * 12;
+      }
       ctx.fillRect(radius - 36, -12, 8, 24);
       ctx.shadowBlur = 0;
+
+      // Small pole key/polarity badge
+      ctx.translate(radius + 32, 0);
+      ctx.rotate(-pole.angle);
+      ctx.fillStyle = pole.active ? "rgba(8, 20, 32, 0.9)" : "rgba(8, 20, 32, 0.55)";
+      ctx.strokeStyle = pole.active ? poleColor : "rgba(142, 178, 204, 0.3)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(-20, -10, 40, 20, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = pole.active ? poleColor : "#6e8da3";
+      ctx.font = "bold 10px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${pole.key} ${pole.polarity}`, 0, 0.5);
 
       ctx.restore();
     }
