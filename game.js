@@ -12,6 +12,8 @@
   const outputValueEl = document.getElementById("outputValue");
   const machineStatusEl = document.getElementById("machineStatus");
   const resonanceValueEl = document.getElementById("resonanceValue");
+  const puzzleMsgEl = document.getElementById("puzzleMsg");
+  const puzzleStepEls = Array.from(document.querySelectorAll(".p-step"));
 
   // Logical world dimensions (scaled cleanly to any viewport)
   const WORLD_W = 1280;
@@ -174,6 +176,84 @@
     };
   }
 
+  // Puzzle 1: Winding Tube Alternating-Pole Sequence
+  const puzzle = {
+    sequence: ["N", "S", "N", "S"],
+    step: 0,
+    progress: 0,
+    targetProgress: 0,
+    state: "playing", // "playing" | "success" | "fail"
+    feedbackTimer: 0,
+    failIndex: -1,
+  };
+
+  function updatePuzzleHUD(msg, cls = "") {
+    puzzleStepEls.forEach((el, idx) => {
+      el.className = "p-step";
+      if (puzzle.state === "success" || idx < puzzle.step) {
+        el.classList.add("done");
+      } else if (puzzle.state === "fail" && idx === puzzle.failIndex) {
+        el.classList.add("fail");
+      } else if (idx === puzzle.step) {
+        el.classList.add("active");
+      }
+    });
+    if (msg !== undefined) {
+      puzzleMsgEl.textContent = msg;
+      puzzleMsgEl.className = `puzzle-msg${cls ? ` ${cls}` : ""}`;
+    }
+  }
+
+  function resetPuzzle() {
+    puzzle.step = 0;
+    puzzle.targetProgress = 0;
+    puzzle.state = "playing";
+    puzzle.failIndex = -1;
+    puzzle.feedbackTimer = 0;
+    updatePuzzleHUD("Activate alternating poles (1-4 or Q)");
+  }
+
+  function submitPuzzlePolarity(polarity) {
+    if (puzzle.state === "success") return;
+    if (puzzle.state === "fail") {
+      puzzle.state = "playing";
+      puzzle.failIndex = -1;
+    }
+
+    const expected = puzzle.sequence[puzzle.step];
+    if (polarity === expected) {
+      puzzle.step += 1;
+      puzzle.targetProgress = puzzle.step / puzzle.sequence.length;
+      if (puzzle.step >= puzzle.sequence.length) {
+        puzzle.state = "success";
+        player.ions += 3;
+        player.charge = Math.min(100, player.charge + 25);
+        machine.boostTimer = 5.0;
+        const endPt = tubeSamples[tubeSamples.length - 1];
+        spawnBurst(Math.min(WORLD_W - 20, endPt.x), endPt.y, "#4effa8");
+        spawnBurst(machine.x, machine.y, "#4effa8");
+        updatePuzzleHUD("SUCCESS! Ion guided through the tube (+3 Ions)", "success");
+        showToast("PUZZLE COMPLETE — ION GUIDED!", "#4effa8");
+      } else {
+        updatePuzzleHUD(
+          `Good! Step ${puzzle.step}/4 — next pole: ${puzzle.sequence[puzzle.step]}`
+        );
+      }
+    } else {
+      puzzle.failIndex = puzzle.step;
+      puzzle.step = 0;
+      puzzle.targetProgress = 0;
+      puzzle.state = "fail";
+      puzzle.feedbackTimer = 1.6;
+      spawnBurst(machine.x, machine.y, "#ff5b6e");
+      updatePuzzleHUD(
+        `FAILURE! Expected ${expected}, got ${polarity}. Sequence reset.`,
+        "fail"
+      );
+      showToast("WRONG POLARITY — SEQUENCE RESET", "#ff5b6e");
+    }
+  }
+
   function registerPoleActivation(polarity) {
     if (machine.lastPolarity && machine.lastPolarity !== polarity) {
       machine.resonance = Math.min(100, machine.resonance + 22);
@@ -181,6 +261,7 @@
       machine.resonance = Math.max(0, machine.resonance - 10);
     }
     machine.lastPolarity = polarity;
+    submitPuzzlePolarity(polarity);
   }
 
   // Interactive Quadrupole Machine Access Nodes (press E when near)
@@ -349,6 +430,17 @@
         machine.altPair === 0 ? "ALT SEQUENCE: N-PAIR (1+3)" : "ALT SEQUENCE: S-PAIR (2+4)",
         targetPolarity === "N" ? "#4de3ff" : "#ffb84d"
       );
+    }
+
+    // Smoothly glide the Puzzle Ion along the winding tube
+    puzzle.progress += (puzzle.targetProgress - puzzle.progress) * Math.min(1, dt * 4.5);
+    if (puzzle.state === "fail" && puzzle.feedbackTimer > 0) {
+      puzzle.feedbackTimer = Math.max(0, puzzle.feedbackTimer - dt);
+      if (puzzle.feedbackTimer === 0) {
+        puzzle.state = "playing";
+        puzzle.failIndex = -1;
+        updatePuzzleHUD("Try again: match N → S → N → S");
+      }
     }
 
     // Decay resonance slowly and smooth pole glow
@@ -854,6 +946,32 @@
       ctx.fill();
     }
     ctx.shadowBlur = 0;
+
+    // Guided Puzzle Ion Orb moving along the winding tube
+    const pIdx = Math.min(
+      tubeSamples.length - 1,
+      Math.max(0, Math.round(puzzle.progress * (tubeSamples.length - 1)))
+    );
+    const pPt = tubeSamples[pIdx];
+    const pColor =
+      puzzle.state === "success"
+        ? "#4effa8"
+        : puzzle.state === "fail"
+          ? "#ff5b6e"
+          : "#ffd166";
+    const pGlow = ctx.createRadialGradient(pPt.x, pPt.y, 2, pPt.x, pPt.y, 26);
+    pGlow.addColorStop(0, "#ffffff");
+    pGlow.addColorStop(0.35, pColor);
+    pGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = pGlow;
+    ctx.beginPath();
+    ctx.arc(pPt.x, pPt.y, 26, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(pPt.x, pPt.y, 7, 0, Math.PI * 2);
+    ctx.fill();
 
     // Brass pipe flange joints along the tube
     for (let i = 14; i < tubeSamples.length - 10; i += 24) {

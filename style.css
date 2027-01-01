@@ -68,6 +68,78 @@ body {
   width: 248px;
 }
 
+.hud-center {
+  text-align: center;
+  min-width: 250px;
+  padding: 10px 16px;
+}
+
+.puzzle-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--amber);
+  margin-bottom: 6px;
+}
+
+.puzzle-steps {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.p-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.p-step.active {
+  color: var(--cyan);
+  border-color: var(--cyan);
+  background: rgba(77, 227, 255, 0.18);
+  transform: scale(1.08);
+  box-shadow: 0 0 10px rgba(77, 227, 255, 0.35);
+}
+
+.p-step.done {
+  color: #062115;
+  border-color: var(--green);
+  background: var(--green);
+  box-shadow: 0 0 10px rgba(78, 255, 168, 0.45);
+}
+
+.p-step.fail {
+  color: #fff;
+  border-color: var(--danger);
+  background: var(--danger);
+  box-shadow: 0 0 12px rgba(255, 91, 110, 0.55);
+}
+
+.puzzle-msg {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.puzzle-msg.success {
+  color: var(--green);
+}
+
+.puzzle-msg.fail {
+  color: var(--danger);
+}
+
 .hud-title-row {
   display: flex;
   align-items: center;
