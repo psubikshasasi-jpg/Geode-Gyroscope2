@@ -10,6 +10,7 @@
   const healthTextEl = document.getElementById("healthText");
   const rpmValueEl = document.getElementById("rpmValue");
   const outputValueEl = document.getElementById("outputValue");
+  const machineStatusEl = document.getElementById("machineStatus");
 
   // Logical world dimensions (scaled cleanly to any viewport)
   const WORLD_W = 1280;
@@ -37,10 +38,14 @@
 
   // Input state
   const keys = new Set();
+  let interactQueued = false;
   window.addEventListener("keydown", (e) => {
     const code = e.code;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(code)) {
       e.preventDefault();
+    }
+    if (code === "KeyE" && !keys.has("KeyE")) {
+      interactQueued = true;
     }
     keys.add(code);
     if (code === "KeyR") resetPlayer();
@@ -120,6 +125,14 @@
   }
   tubeSamples.push(bezierSegments[bezierSegments.length - 1][3]);
 
+  // Solid obstacles (junction boxes, transformer crates, valve blocks)
+  const obstacles = [
+    { x: 255, y: 547, w: 46, h: 38, kind: "crate", label: "V-01" },
+    { x: 965, y: 541, w: 54, h: 44, kind: "valve", label: "P-04" },
+    { x: 185, y: 429, w: 38, h: 36, kind: "crate", label: "JB-2" },
+    { x: 1055, y: 429, w: 38, h: 36, kind: "crate", label: "JB-3" },
+  ];
+
   // Central Flywheel-Coil Quadrupole Machine
   const machine = {
     x: 640,
@@ -127,7 +140,45 @@
     radius: 106,
     angle: 0,
     speed: 1.55,
+    baseSpeed: 1.55,
+    boostTimer: 0,
+    status: "NOMINAL",
   };
+
+  // Interactive Quadrupole Machine Access Nodes (press E when near)
+  const interactNodes = [
+    {
+      id: "main",
+      x: 640,
+      y: 562,
+      r: 58,
+      label: "OVERCHARGE CORE",
+      activeGlow: 0,
+    },
+    {
+      id: "left-coil",
+      x: 420,
+      y: 332,
+      r: 54,
+      label: "PULSE COIL A",
+      activeGlow: 0,
+    },
+    {
+      id: "right-coil",
+      x: 860,
+      y: 332,
+      r: 54,
+      label: "PULSE COIL B",
+      activeGlow: 0,
+    },
+  ];
+
+  let activeNode = null;
+  let toast = { text: "", timer: 0, color: "#4de3ff" };
+
+  function showToast(text, color = "#4de3ff") {
+    toast = { text, timer: 2.2, color };
+  }
 
   // Player character
   const player = {
@@ -230,7 +281,15 @@
   function update(dt) {
     time += dt;
 
-    // Spin flywheel
+    // Spin flywheel (faster when overcharged/pulsed)
+    if (machine.boostTimer > 0) {
+      machine.boostTimer = Math.max(0, machine.boostTimer - dt);
+      machine.speed += (4.4 - machine.speed) * Math.min(1, dt * 4);
+      machine.status = "OVERCHARGED";
+    } else {
+      machine.speed += (machine.baseSpeed - machine.speed) * Math.min(1, dt * 2.5);
+      machine.status = "NOMINAL";
+    }
     machine.angle += machine.speed * dt;
 
     // Player horizontal movement
@@ -281,11 +340,8 @@
     const prevBottom = player.y + player.h;
     player.vy = Math.min(820, player.vy + 1320 * dt);
 
-    // Move
+    // Horizontal move + solid obstacle collisions
     player.x += player.vx * dt;
-    player.y += player.vy * dt;
-
-    // World bounds
     if (player.x < 16) {
       player.x = 16;
       player.vx = 0;
@@ -295,7 +351,26 @@
       player.vx = 0;
     }
 
-    // Platform collisions (one-way landing on top)
+    for (const obs of obstacles) {
+      if (
+        player.x < obs.x + obs.w &&
+        player.x + player.w > obs.x &&
+        player.y < obs.y + obs.h &&
+        player.y + player.h > obs.y
+      ) {
+        if (player.vx > 0) {
+          player.x = obs.x - player.w;
+        } else if (player.vx < 0) {
+          player.x = obs.x + obs.w;
+        }
+        player.vx = 0;
+      }
+    }
+
+    // Vertical move
+    player.y += player.vy * dt;
+
+    // Platform & solid obstacle vertical collisions
     const wasGrounded = player.grounded;
     player.grounded = false;
     const nextBottom = player.y + player.h;
@@ -312,6 +387,28 @@
           player.vy = 0;
           player.grounded = true;
           break;
+        }
+      }
+    }
+
+    for (const obs of obstacles) {
+      if (
+        player.x < obs.x + obs.w &&
+        player.x + player.w > obs.x &&
+        player.y < obs.y + obs.h &&
+        player.y + player.h > obs.y
+      ) {
+        if (player.vy >= 0 && prevBottom <= obs.y + 10) {
+          player.y = obs.y - player.h;
+          if (!wasGrounded && player.vy > 220) {
+            player.squashX = 1.22;
+            player.squashY = 0.8;
+          }
+          player.vy = 0;
+          player.grounded = true;
+        } else if (player.vy < 0) {
+          player.y = obs.y + obs.h;
+          player.vy = 0;
         }
       }
     }
@@ -382,16 +479,55 @@
       }
     }
 
+    // Find nearest quadrupole interaction node
+    activeNode = null;
+    for (const node of interactNodes) {
+      node.activeGlow = Math.max(0, node.activeGlow - dt * 2.2);
+      const dx = px - node.x;
+      const dy = py - node.y;
+      if (dx * dx + dy * dy <= node.r * node.r) {
+        activeNode = node;
+      }
+    }
+
+    if (interactQueued) {
+      interactQueued = false;
+      if (activeNode) {
+        activeNode.activeGlow = 1;
+        machine.boostTimer = 4.2;
+        spawnBurst(activeNode.x, activeNode.y, "#ffb84d");
+        spawnBurst(machine.x, machine.y, "#4de3ff");
+
+        if (activeNode.id === "main" && player.charge >= 20) {
+          const spent = Math.min(player.charge, 40);
+          player.charge -= spent;
+          showToast(`CORE OVERCHARGED (-${spent}% ION)`, "#ffb84d");
+        } else if (activeNode.id === "main") {
+          showToast("CORE PULSED — COLLECT MORE IONS", "#4de3ff");
+        } else {
+          player.charge = Math.min(100, player.charge + 5);
+          showToast(`${activeNode.label} ACTIVATED (+5% ION)`, "#4effa8");
+        }
+      }
+    }
+
+    if (toast.timer > 0) {
+      toast.timer = Math.max(0, toast.timer - dt);
+    }
+
     // Update HUD text
     ionCountEl.textContent = String(player.ions);
     chargeBarEl.style.width = `${player.charge}%`;
     chargeTextEl.textContent = `${Math.round(player.charge)}%`;
     healthBarEl.style.width = `${player.health}%`;
     healthTextEl.textContent = `${Math.round(player.health)}%`;
-    const rpm = Math.round(1420 + Math.sin(time * 1.4) * 18 + player.charge * 0.6);
-    const mw = (24.8 + Math.sin(time * 1.1) * 0.4 + player.charge * 0.05).toFixed(1);
+    const boostBonus = machine.boostTimer > 0 ? 520 : 0;
+    const rpm = Math.round(1420 + boostBonus + Math.sin(time * 1.4) * 18 + player.charge * 0.6);
+    const mw = (24.8 + (machine.boostTimer > 0 ? 11.6 : 0) + Math.sin(time * 1.1) * 0.4 + player.charge * 0.05).toFixed(1);
     rpmValueEl.textContent = `${rpm} RPM`;
     outputValueEl.textContent = `${mw} MW`;
+    machineStatusEl.textContent = machine.status;
+    machineStatusEl.className = `stat-value ${machine.boostTimer > 0 ? "amber" : "cyan"}`;
   }
 
   // ===== Drawing Helpers =====
@@ -813,6 +949,109 @@
     }
   }
 
+  function drawObstacles() {
+    for (const obs of obstacles) {
+      ctx.save();
+      const grad = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.h);
+      if (obs.kind === "valve") {
+        grad.addColorStop(0, "#4f6375");
+        grad.addColorStop(1, "#222f3b");
+      } else {
+        grad.addColorStop(0, "#5c4e38");
+        grad.addColorStop(1, "#2b2319");
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+
+      // Top highlight edge
+      ctx.fillStyle = obs.kind === "valve" ? "#4de3ff" : "#ffb84d";
+      ctx.fillRect(obs.x, obs.y, obs.w, 3);
+
+      // Border & bolts
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+
+      ctx.fillStyle = "rgba(255, 255, 255, 0.25)";
+      ctx.fillRect(obs.x + 4, obs.y + 7, 3, 3);
+      ctx.fillRect(obs.x + obs.w - 7, obs.y + 7, 3, 3);
+
+      // Stencil label
+      ctx.fillStyle = "rgba(230, 244, 255, 0.72)";
+      ctx.font = "bold 10px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(obs.label, obs.x + obs.w * 0.5, obs.y + obs.h * 0.64);
+      ctx.restore();
+    }
+  }
+
+  function drawInteractNodes() {
+    for (const node of interactNodes) {
+      const isNear = activeNode === node;
+      const pulse = 0.55 + Math.sin(time * 4) * 0.25;
+
+      // Subtle terminal beacon ring
+      ctx.save();
+      ctx.strokeStyle =
+        isNear || node.activeGlow > 0.1
+          ? `rgba(255, 196, 84, ${0.85 * pulse})`
+          : `rgba(77, 227, 255, ${0.35 * pulse})`;
+      ctx.lineWidth = isNear ? 2.5 : 1.5;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, isNear ? 22 : 16, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Core node dot
+      ctx.fillStyle = isNear ? "#ffd166" : "#4de3ff";
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Floating [E] prompt when player is in range
+      if (isNear) {
+        const py = node.y - 38 + Math.sin(time * 6) * 2.5;
+        ctx.font = "bold 11px Segoe UI, sans-serif";
+        const text = `[E] ${node.label}`;
+        const tw = ctx.measureText(text).width + 18;
+        ctx.fillStyle = "rgba(8, 20, 32, 0.88)";
+        ctx.strokeStyle = "#ffb84d";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(node.x - tw * 0.5, py - 12, tw, 24, 6);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#fff1cc";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, node.x, py);
+      }
+      ctx.restore();
+    }
+
+    // Center-top toast feedback message
+    if (toast.timer > 0) {
+      const alpha = Math.min(1, toast.timer * 2);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = "bold 13px Segoe UI, sans-serif";
+      const tw = ctx.measureText(toast.text).width + 28;
+      ctx.fillStyle = "rgba(8, 20, 32, 0.86)";
+      ctx.strokeStyle = toast.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(WORLD_W * 0.5 - tw * 0.5, 34, tw, 30, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = toast.color;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(toast.text, WORLD_W * 0.5, 49);
+      ctx.restore();
+    }
+  }
+
   function drawLooseIons() {
     for (const ion of looseIons) {
       if (ion.collected) continue;
@@ -974,6 +1213,8 @@
     drawWindingTube();
     drawQuadrupoleMachine();
     drawPlatforms();
+    drawObstacles();
+    drawInteractNodes();
     drawLooseIons();
     drawPlayer();
     drawPitWater();
